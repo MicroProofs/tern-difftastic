@@ -35,7 +35,9 @@ const files: [string, string, string][] = [
 const fill = Array.from({ length: 40 }, (_, i) => `fn f${i}() { let x${i} = ${i}; }\n`).join("");
 const big = (w: string) => `${fill}// say hello to the ${w} world\nfn g() { let s = "hello ${w} new world"; }\n`;
 const broken = (w: string) => `fn g( { let s = "hello ${w} new world"; ]]\n// say hello to the ${w} world\n`;
-files.push(["bytes.rs", big("brave"), big("bold")], ["graph.rs", big("brave"), big("bold")], ["broken.rs", broken("brave"), broken("bold")]);
+// 501 adjacent lines with one word changed each: 1,002 word edits, past what dft diffs as one text.
+const tails = (w: string) => Array.from({ length: 501 }, () => `keep ${w} tail\n`).join("");
+files.push(["bytes.rs", big("brave"), big("bold")], ["graph.rs", big("brave"), big("bold")], ["broken.rs", broken("brave"), broken("bold")], ["long.txt", tails("old"), tails("new")]);
 
 const git = (...args: string[]) => {
 	const r = spawnSync("git", args, { cwd: repo, encoding: "utf8" });
@@ -113,6 +115,8 @@ const expected: Record<string, string[]> = {
 	"bytes.rs": ["-41 brave", "+41 bold", "-42 brave", "+42 bold"],
 	"graph.rs": ["-41 brave", "+41 bold", "-42 brave", "+42 bold"],
 	"broken.rs": ["-1 brave", "+1 bold", "-2 brave", "+2 bold"],
+	// Too many edits for one diff of the block: each aligned row is diffed on its own.
+	"long.txt": Array.from({ length: 501 }, (_, i) => [`-${i + 1} old`, `+${i + 1} new`]).flat(),
 };
 
 for (const [file, want] of Object.entries(expected)) {

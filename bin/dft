@@ -180,7 +180,8 @@ function record(filePath: string, oldFile: string, newFile: string, extra: Parti
 // strings a run of ASCII digits is a word of its own.
 const WORDS = /[\p{Alphabetic}\p{N}_]+|[^]/gu;
 const WORDS_AND_NUMBERS = /[0-9]+|(?:(?![0-9])[\p{Alphabetic}\p{N}_])+|[^]/gu;
-// Two texts further apart than this many word edits keep difftastic's marks.
+// A block further apart than this many word edits is diffed one aligned row at a time; a row
+// further apart than this keeps difftastic's marks.
 const MAX_WORD_EDITS = 1000;
 
 // Bytes [s, e) of a 0-based line of the old (0) or new (1) side.
@@ -198,11 +199,24 @@ function refineWords(d: DifftFile, texts: string[]): void {
 		}
 	}
 	const byLines = typeof d.language === "string" && /^Text($| \()/.test(d.language);
+	const rowOf = [new Map<number, number>(), new Map<number, number>()];
+	d.aligned_lines.forEach((pair, row) => pair.forEach((n, side) => n !== null && rowOf[side].set(n, row)));
 	const blocks = byLines ? lineBlocks(d.aligned_lines, changed, lines) : wordRunBlocks(d.aligned_lines, changed, lines);
-	for (const segs of blocks) {
+	for (let b = 0; b < blocks.length; b++) {
+		const segs = blocks[b];
 		if (!segs.some((g) => g.side === 0) || !segs.some((g) => g.side === 1)) continue;
 		const marks = wordMarks(segs, lines, byLines ? WORDS : WORDS_AND_NUMBERS, byLines);
-		if (!marks) continue;
+		if (!marks) {
+			// Too far apart as one text: each aligned row is diffed on its own instead, so a long run
+			// of lines with a word changed on each still gets its words marked.
+			const rows = new Map<number, Segment[]>();
+			for (const g of segs) {
+				const row = rowOf[g.side].get(g.line) ?? -1;
+				rows.set(row, [...(rows.get(row) ?? []), g]);
+			}
+			if (rows.size > 1) blocks.push(...rows.values());
+			continue;
+		}
 		segs.forEach((g, i) => {
 			const entry = changed[g.side].get(g.line)!;
 			entry.changes = entry.changes.filter((c) => c.start < g.s || c.end > g.e);
