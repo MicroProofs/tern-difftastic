@@ -4,3 +4,4 @@ __pycache__/
 # Local test harness: built around private repositories, kept out of the published repo.
 test/*
 !test/luau_check.py
+!test/words.test.ts

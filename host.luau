@@ -83,7 +83,8 @@ local DFT = which("dft", { tern.plugin.dir .. "/bin/dft", HOME .. "/.local/bin/d
 
 -- One novel token run on a line: 0-based byte offsets [s, e) and difftastic's highlight kind.
 type Change = { s: number, e: number, hl: string }
--- 1-based line -> its novel runs, sorted, merged and non-overlapping.
+-- 1-based line -> its novel runs, sorted, merged and non-overlapping. An empty list is a changed
+-- line with nothing marked (an added blank line, or one whose words are all on the other side).
 type Novel = { [number]: { Change } }
 
 -- A maximal run of aligned rows where either side changed.
@@ -377,11 +378,14 @@ local function novelOf(chunks: any, side: string): Novel
 			local s = if type(entry) == "table" then entry[side] else nil
 			if type(s) == "table" and type(s.line_number) == "number" and type(s.changes) == "table" then
 				local line = s.line_number + 1
-				local list = out[line] or {}
+				local list = out[line]
 				for _, c in s.changes do
-					if type(c) == "table" and type(c.start) == "number" and type(c["end"]) == "number" and c["end"] > c.start then
-						local hl = string.gsub(tostring(c.highlight or "normal"), "[^%w_-]", "")
-						table.insert(list, { s = c.start, e = c["end"], hl = hl })
+					if type(c) == "table" and type(c.start) == "number" and type(c["end"]) == "number" and c["end"] >= c.start then
+						list = list or {}
+						if c["end"] > c.start then
+							local hl = string.gsub(tostring(c.highlight or "normal"), "[^%w_-]", "")
+							table.insert(list, { s = c.start, e = c["end"], hl = hl })
+						end
 					end
 				end
 				out[line] = list
@@ -406,7 +410,7 @@ local function novelOf(chunks: any, side: string): Novel
 				table.insert(merged, c)
 			end
 		end
-		out[line] = if #merged > 0 then merged else nil
+		out[line] = merged
 	end
 	return out
 end

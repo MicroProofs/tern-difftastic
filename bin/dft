@@ -59,11 +59,15 @@ type Record = {
 	note?: string;
 };
 
+type Change = { start: number; end: number; content?: string; highlight?: string };
+type Side = { line_number: number; changes: Change[] };
+
 type DifftFile = {
 	status?: string;
 	language?: unknown;
 	path?: string;
-	chunks?: { lhs?: { changes: { content?: string }[] }; rhs?: { changes: { content?: string }[] } }[][];
+	aligned_lines?: [number | null, number | null][];
+	chunks?: { lhs?: Side; rhs?: Side }[][];
 };
 
 // Writes `text` to `file` whole: a reader polling for `file` never sees it half written.
@@ -143,6 +147,7 @@ function record(filePath: string, oldFile: string, newFile: string, extra: Parti
 			const retry = difft(RETRY_GRAPH_LIMIT, RETRY_SECONDS);
 			if (retry && !gaveUp(retry)) d = retry;
 		}
+		refineWords(d, texts);
 		// Say when a borrowed parser read the file, so a .uplc file doesn't just say "Clojure".
 		for (const o of OVERRIDES) {
 			const [glob, lang] = o.split(":");
@@ -160,6 +165,227 @@ function record(filePath: string, oldFile: string, newFile: string, extra: Parti
 	} catch (err) {
 		return { ...base, note: err instanceof Error ? err.message : String(err) };
 	}
+}
+
+// Word-level changes. difftastic's JSON lists the unchanged words of
+// - every changed line of a file it diffs by lines (a text file, or one past its byte, graph or
+//   parse-error limit), and
+// - a changed comment or string it word-diffed against the one it replaced
+// as changes too, with nothing to tell them from the changed words its terminal output shows in
+// bold. refineWords redoes those word diffs and keeps only the changed words. A changed line left
+// with no changed word (all of them are on the other side) keeps an empty change, so it still
+// shows as changed.
+
+// difftastic's word splits: a run of letters, digits and _, else one character; in comments and
+// strings a run of ASCII digits is a word of its own.
+const WORDS = /[\p{Alphabetic}\p{N}_]+|[^]/gu;
+const WORDS_AND_NUMBERS = /[0-9]+|(?:(?![0-9])[\p{Alphabetic}\p{N}_])+|[^]/gu;
+// Two texts further apart than this many word edits keep difftastic's marks.
+const MAX_WORD_EDITS = 1000;
+
+// Bytes [s, e) of a 0-based line of the old (0) or new (1) side.
+type Segment = { side: number; line: number; s: number; e: number; hl: string };
+
+function refineWords(d: DifftFile, texts: string[]): void {
+	if (d.status !== "changed" || !Array.isArray(d.chunks) || !Array.isArray(d.aligned_lines)) return;
+	const lines = texts.map((t) => t.split("\n"));
+	// Per side: 0-based line -> its entry, for lines difftastic lists changes on.
+	const changed = [new Map<number, Side>(), new Map<number, Side>()];
+	for (const chunk of d.chunks) {
+		for (const row of chunk) {
+			if (row.lhs?.changes?.length) changed[0].set(row.lhs.line_number, row.lhs);
+			if (row.rhs?.changes?.length) changed[1].set(row.rhs.line_number, row.rhs);
+		}
+	}
+	const byLines = typeof d.language === "string" && /^Text($| \()/.test(d.language);
+	const blocks = byLines ? lineBlocks(d.aligned_lines, changed, lines) : wordRunBlocks(d.aligned_lines, changed, lines);
+	for (const segs of blocks) {
+		if (!segs.some((g) => g.side === 0) || !segs.some((g) => g.side === 1)) continue;
+		const marks = wordMarks(segs, lines, byLines ? WORDS : WORDS_AND_NUMBERS, byLines);
+		if (!marks) continue;
+		segs.forEach((g, i) => {
+			const entry = changed[g.side].get(g.line)!;
+			entry.changes = entry.changes.filter((c) => c.start < g.s || c.end > g.e);
+			for (const [s, e] of marks[i]) entry.changes.push({ start: s, end: e, highlight: g.hl });
+			if (!entry.changes.some((c) => c.end > c.start)) entry.changes.push({ start: g.s, end: g.s, highlight: g.hl });
+		});
+	}
+}
+
+// A file diffed by lines: each run of changed lines between unchanged ones, diffed as one text per
+// side (difftastic's line_parser does the same, so words that moved between lines match).
+function lineBlocks(aligned: [number | null, number | null][], changed: Map<number, Side>[], lines: string[][]): Segment[][] {
+	const blocks: Segment[][] = [];
+	let block: Segment[] = [];
+	for (const pair of aligned) {
+		const before = block.length;
+		pair.forEach((n, side) => {
+			if (n !== null && changed[side].has(n)) block.push({ side, line: n, s: 0, e: Buffer.byteLength(lines[side][n] ?? ""), hl: "normal" });
+		});
+		if (block.length === before && before > 0) {
+			blocks.push(block);
+			block = [];
+		}
+	}
+	if (block.length) blocks.push(block);
+	return blocks;
+}
+
+// A file diffed by syntax: the comments and strings difftastic split into words, each grouped with
+// the one it replaced (on the same aligned row) and with its own next line when it runs on.
+function wordRunBlocks(aligned: [number | null, number | null][], changed: Map<number, Side>[], lines: string[][]): Segment[][] {
+	const segs: Segment[] = [];
+	const runsOf = [new Map<number, number[]>(), new Map<number, number[]>()];
+	changed.forEach((entries, side) => {
+		for (const [n, entry] of entries) {
+			const ids = wordRuns(side, n, entry, lines[side][n] ?? "").map((g) => segs.push(g) - 1);
+			if (ids.length) runsOf[side].set(n, ids);
+		}
+	});
+	const parent = segs.map((_, i) => i);
+	const find = (i: number): number => (parent[i] === i ? i : (parent[i] = find(parent[i])));
+	const join = (a: number, b: number) => {
+		parent[find(a)] = find(b);
+	};
+	const blank = (side: number, n: number, s: number, e: number) => !Buffer.from(lines[side][n] ?? "").subarray(s, e).toString().trim();
+	runsOf.forEach((runs, side) => {
+		for (const [n, ids] of runs) {
+			const last = segs[ids[ids.length - 1]];
+			const next = runs.get(n + 1)?.[0];
+			if (next !== undefined && segs[next].hl === last.hl && blank(side, n, last.e, Infinity) && blank(side, n + 1, 0, segs[next].s)) join(ids[ids.length - 1], next);
+		}
+	});
+	for (const [l, r] of aligned) {
+		const left = l === null ? [] : (runsOf[0].get(l) ?? []);
+		const right = r === null ? [] : (runsOf[1].get(r) ?? []);
+		// The i-th run of a highlight on one side with the i-th of it on the other.
+		for (const hl of new Set(left.map((i) => segs[i].hl))) {
+			const a = left.filter((i) => segs[i].hl === hl);
+			const b = right.filter((i) => segs[i].hl === hl);
+			for (let i = 0; i < Math.min(a.length, b.length); i++) join(a[i], b[i]);
+		}
+	}
+	const groups = new Map<number, Segment[]>();
+	segs.forEach((g, i) => {
+		const root = find(i);
+		groups.set(root, [...(groups.get(root) ?? []), g]);
+	});
+	return [...groups.values()].map((g) => g.sort((a, b) => a.side - b.side || a.line - b.line || a.s - b.s));
+}
+
+// One line's runs of entries that are a comment or string split into words: two or more entries of
+// one highlight with only whitespace between them, either comment or string or holding a whitespace
+// entry (no syntax token is whitespace; a text node split into words has some).
+function wordRuns(side: number, n: number, entry: Side, line: string): Segment[] {
+	const bytes = Buffer.from(line);
+	const blank = (s: number, e: number) => !bytes.subarray(s, e).toString().trim();
+	const cs = [...entry.changes].sort((a, b) => a.start - b.start || a.end - b.end);
+	const runs: Segment[] = [];
+	for (let i = 0; i < cs.length; ) {
+		const hl = cs[i].highlight ?? "normal";
+		let spaced = cs[i].end > cs[i].start && blank(cs[i].start, cs[i].end);
+		let end = cs[i].end;
+		let j = i;
+		while (j + 1 < cs.length && (cs[j + 1].highlight ?? "normal") === hl && cs[j + 1].start >= end && blank(end, cs[j + 1].start)) {
+			j++;
+			if (cs[j].end > cs[j].start && blank(cs[j].start, cs[j].end)) spaced = true;
+			end = Math.max(end, cs[j].end);
+		}
+		if (j > i && (hl === "comment" || hl === "string" || spaced)) runs.push({ side, line: n, s: cs[i].start, e: end, hl });
+		i = j + 1;
+	}
+	return runs;
+}
+
+// The changed words of each segment as byte ranges, from a word diff of all old segments' text
+// against all new segments' (each segment ends in a newline word, which is never marked), or null
+// when the two are more than MAX_WORD_EDITS apart. Whitespace is marked only with `spaces`.
+function wordMarks(segs: Segment[], lines: string[][], pattern: RegExp, spaces: boolean): [number, number][][] | null {
+	const words = [0, 1].map((side) => {
+		const out: { text: string; seg: number; s: number; e: number }[] = [];
+		segs.forEach((g, i) => {
+			if (g.side !== side) return;
+			let at = g.s;
+			for (const [w] of Buffer.from(lines[side][g.line] ?? "").subarray(g.s, g.e).toString().matchAll(pattern)) {
+				const len = Buffer.byteLength(w);
+				out.push({ text: w, seg: i, s: at, e: at + len });
+				at += len;
+			}
+			out.push({ text: "\n", seg: i, s: at, e: at });
+		});
+		return out;
+	});
+	const kept = commonWords(words[0].map((w) => w.text), words[1].map((w) => w.text));
+	if (!kept) return null;
+	const marks: [number, number][][] = segs.map(() => []);
+	words.forEach((list, side) => {
+		list.forEach((w, i) => {
+			if (kept[side][i] || w.text === "\n" || (!spaces && !w.text.trim())) return;
+			const m = marks[w.seg];
+			const last = m[m.length - 1];
+			if (last && last[1] === w.s) last[1] = w.e;
+			else m.push([w.s, w.e]);
+		});
+	});
+	return marks;
+}
+
+// Per word of `a` and of `b`, 1 when a shortest edit script (Myers) keeps it, or null past
+// MAX_WORD_EDITS edits.
+function commonWords(a: string[], b: string[]): [Uint8Array, Uint8Array] | null {
+	const keepA = new Uint8Array(a.length);
+	const keepB = new Uint8Array(b.length);
+	let lo = 0;
+	while (lo < a.length && lo < b.length && a[lo] === b[lo]) keepA[lo] = keepB[lo++] = 1;
+	let endA = a.length;
+	let endB = b.length;
+	while (endA > lo && endB > lo && a[endA - 1] === b[endB - 1]) keepA[--endA] = keepB[--endB] = 1;
+	const n = endA - lo;
+	const m = endB - lo;
+	if (n === 0 || m === 0) return [keepA, keepB];
+	const max = Math.min(n + m, MAX_WORD_EDITS);
+	const off = max + 1;
+	// v[off + k]: the furthest x on diagonal k; trace[d]: v's diagonals -d..d before step d.
+	const v = new Int32Array(2 * max + 3);
+	const trace: Int32Array[] = [];
+	for (let d = 0; d <= max; d++) {
+		trace.push(v.slice(off - d, off + d + 1));
+		for (let k = -d; k <= d; k += 2) {
+			let x = k === -d || (k !== d && v[off + k - 1] < v[off + k + 1]) ? v[off + k + 1] : v[off + k - 1] + 1;
+			let y = x - k;
+			while (x < n && y < m && a[lo + x] === b[lo + y]) {
+				x++;
+				y++;
+			}
+			v[off + k] = x;
+			if (x < n || y < m) continue;
+			// Back from the end: each step's run of equal words is kept.
+			for (let e = d; e > 0; e--) {
+				const prev = trace[e];
+				const kk = x - y;
+				const down = kk === -e || (kk !== e && prev[kk - 1 + e] < prev[kk + 1 + e]);
+				const pk = down ? kk + 1 : kk - 1;
+				const px = prev[pk + e];
+				const py = px - pk;
+				const sx = down ? px : px + 1;
+				const sy = down ? py + 1 : py;
+				while (x > sx && y > sy) {
+					x--;
+					y--;
+					keepA[lo + x] = keepB[lo + y] = 1;
+				}
+				x = px;
+				y = py;
+			}
+			while (x > 0 && y > 0) {
+				x--;
+				y--;
+				keepA[lo + x] = keepB[lo + y] = 1;
+			}
+			return [keepA, keepB];
+		}
+	}
+	return null;
 }
 
 // Files under `dir`, as `/`-separated relative paths; symlinks are listed, not followed.

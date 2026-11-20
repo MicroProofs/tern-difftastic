@@ -36,6 +36,11 @@ blamed at the diff's new revision, an old-only row at its old revision (`jj file
 
 ## Drawing
 
+- A changed line is tinted, and the tokens difftastic found changed on it are marked. A file
+  difftastic diffs by lines (text, Markdown, languages it has no parser for such as Luau and Aiken,
+  and any file past its byte, graph or parse-error limit) and a changed comment or string get
+  their changed words marked, as difftastic's own output shows them in bold; `dft` redoes that
+  word diff, because difftastic's JSON lists the unchanged words of such a line as changes too.
 - Unchanged code is folded to 3 lines around each change. `space` opens a fold.
 - A diff over 1,500 rows is split into pages between files; a longer file gets its own pages. A
   page's first and last rows link to the previous and next page. The dock says `page 2/5`.
