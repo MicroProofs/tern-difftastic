@@ -287,25 +287,29 @@ function wordRunBlocks(aligned: [number | null, number | null][], changed: Map<n
 	return [...groups.values()].map((g) => g.sort((a, b) => a.side - b.side || a.line - b.line || a.s - b.s));
 }
 
-// One line's runs of entries that are a comment or string split into words: two or more entries of
-// one highlight with only whitespace between them, either comment or string or holding a whitespace
-// entry (no syntax token is whitespace; a text node split into words has some).
+// One line's runs of entries that are one comment, string or text changed as a whole: entries of
+// one highlight with only whitespace between them that hold words apart by whitespace (no syntax
+// token does), or two or more comment or string entries. That is a comment or string difftastic split
+// into words, and also one it left whole (an atom too unlike the one it replaced, by its measure,
+// such as YAML's `hello brave` → `hello bold`, or a JSX text).
 function wordRuns(side: number, n: number, entry: Side, line: string): Segment[] {
 	const bytes = Buffer.from(line);
-	const blank = (s: number, e: number) => !bytes.subarray(s, e).toString().trim();
+	const text = (s: number, e: number) => bytes.subarray(s, e).toString();
+	const blank = (s: number, e: number) => !text(s, e).trim();
+	const spacedAt = (c: Change) => c.end > c.start && (blank(c.start, c.end) || /\S\s+\S/.test(text(c.start, c.end)));
 	const cs = [...entry.changes].sort((a, b) => a.start - b.start || a.end - b.end);
 	const runs: Segment[] = [];
 	for (let i = 0; i < cs.length; ) {
 		const hl = cs[i].highlight ?? "normal";
-		let spaced = cs[i].end > cs[i].start && blank(cs[i].start, cs[i].end);
+		let spaced = spacedAt(cs[i]);
 		let end = cs[i].end;
 		let j = i;
 		while (j + 1 < cs.length && (cs[j + 1].highlight ?? "normal") === hl && cs[j + 1].start >= end && blank(end, cs[j + 1].start)) {
 			j++;
-			if (cs[j].end > cs[j].start && blank(cs[j].start, cs[j].end)) spaced = true;
+			if (spacedAt(cs[j])) spaced = true;
 			end = Math.max(end, cs[j].end);
 		}
-		if (j > i && (hl === "comment" || hl === "string" || spaced)) runs.push({ side, line: n, s: cs[i].start, e: end, hl });
+		if (spaced || (j > i && (hl === "comment" || hl === "string"))) runs.push({ side, line: n, s: cs[i].start, e: end, hl });
 		i = j + 1;
 	}
 	return runs;

@@ -32,6 +32,8 @@ const files: [string, string, string][] = [
 	["a.html", "<p>hello brave new world</p>\n", "<p>hello bold new world</p>\n"],
 	["space.ts", "// keep a b\nconst s = \"keep a b\";\n", "// keep a  b\nconst s = \"keep a  b\";\n"],
 	["space.py", "# keep a b\ns = \"keep a b\"\n", "# keep a  b\ns = \"keep a  b\"\n"],
+	["root.yaml", "hello brave\n", "hello bold\n"],
+	["a.tsx", "const a = <p>hello brave new world</p>;\nconst b = \"one two\";\n", "const a = <p>hello bold new world</p>;\nconst b = \"three four\";\n"],
 ];
 // Past a limit difftastic diffs by lines: these get a limit of their own (see `limited`).
 const fill = Array.from({ length: 40 }, (_, i) => `fn f${i}() { let x${i} = ${i}; }\n`).join("");
@@ -116,6 +118,9 @@ const expected: Record<string, string[]> = {
 	// A space added inside a comment and a string: the added space is marked (`+1` then " ").
 	"space.ts": ["-1", "+1  ", "-2", "+2  "],
 	"space.py": ["-1", "+1  ", "-2", "+2  "],
+	// Atoms difftastic left whole (too few words in common by its measure): still word-diffed.
+	"root.yaml": ["-1 brave", "+1 bold"],
+	"a.tsx": ["-1 brave", "+1 bold", "-2 one|two", "+2 three|four"],
 	// Past difftastic's limits: diffed by lines.
 	"bytes.rs": ["-41 brave", "+41 bold", "-42 brave", "+42 bold"],
 	"graph.rs": ["-41 brave", "+41 bold", "-42 brave", "+42 bold"],
