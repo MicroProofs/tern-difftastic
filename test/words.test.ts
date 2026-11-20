@@ -30,6 +30,8 @@ const files: [string, string, string][] = [
 	["a.yaml", "# say hello to the whole world\ngreeting: hello brave new world\nquoted: \"hello brave new world\"\ncount: 1\n", "# say hello to the entire world\ngreeting: hello bold new world\nquoted: \"hello bold new world\"\ncount: 2\n"],
 	["a.toml", "# say hello to the whole world\ngreeting = \"hello brave new world\"\ncount = 1\n", "# say hello to the entire world\ngreeting = \"hello bold new world\"\ncount = 2\n"],
 	["a.html", "<p>hello brave new world</p>\n", "<p>hello bold new world</p>\n"],
+	["space.ts", "// keep a b\nconst s = \"keep a b\";\n", "// keep a  b\nconst s = \"keep a  b\";\n"],
+	["space.py", "# keep a b\ns = \"keep a b\"\n", "# keep a  b\ns = \"keep a  b\"\n"],
 ];
 // Past a limit difftastic diffs by lines: these get a limit of their own (see `limited`).
 const fill = Array.from({ length: 40 }, (_, i) => `fn f${i}() { let x${i} = ${i}; }\n`).join("");
@@ -104,13 +106,16 @@ const expected: Record<string, string[]> = {
 	"a.rs": [...comment, ...string(3), ...count(4)],
 	"a.py": [...comment, ...string(2), ...count(3)],
 	// A docstring over two lines (the first, unchanged, is still part of a changed string), and a
-	// word inserted, so the old string has no word of its own.
-	"doc.py": ["-2", "+2", "-3 whole", "+3 entire", "-4", "+4 big"],
+	// word inserted with its space, so the old string has no word of its own.
+	"doc.py": ["-2", "+2", "-3 whole", "+3 entire", "-4", "+4 big "],
 	"a.go": ["-3 whole", "+3 entire", ...string(4), ...count(5)],
 	"a.json": [...string(2), ...count(3)],
 	"a.yaml": [...comment, ...string(2), ...string(3), ...count(4)],
 	"a.toml": [...comment, ...string(2), ...count(3)],
 	"a.html": ["-1 brave", "+1 bold"],
+	// A space added inside a comment and a string: the added space is marked (`+1` then " ").
+	"space.ts": ["-1", "+1  ", "-2", "+2  "],
+	"space.py": ["-1", "+1  ", "-2", "+2  "],
 	// Past difftastic's limits: diffed by lines.
 	"bytes.rs": ["-41 brave", "+41 bold", "-42 brave", "+42 bold"],
 	"graph.rs": ["-41 brave", "+41 bold", "-42 brave", "+42 bold"],

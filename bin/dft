@@ -205,7 +205,7 @@ function refineWords(d: DifftFile, texts: string[]): void {
 	for (let b = 0; b < blocks.length; b++) {
 		const segs = blocks[b];
 		if (!segs.some((g) => g.side === 0) || !segs.some((g) => g.side === 1)) continue;
-		const marks = wordMarks(segs, lines, byLines ? WORDS : WORDS_AND_NUMBERS, byLines);
+		const marks = wordMarks(segs, lines, byLines ? WORDS : WORDS_AND_NUMBERS);
 		if (!marks) {
 			// Too far apart as one text: each aligned row is diffed on its own instead, so a long run
 			// of lines with a word changed on each still gets its words marked.
@@ -313,8 +313,9 @@ function wordRuns(side: number, n: number, entry: Side, line: string): Segment[]
 
 // The changed words of each segment as byte ranges, from a word diff of all old segments' text
 // against all new segments' (each segment ends in a newline word, which is never marked), or null
-// when the two are more than MAX_WORD_EDITS apart. Whitespace is marked only with `spaces`.
-function wordMarks(segs: Segment[], lines: string[][], pattern: RegExp, spaces: boolean): [number, number][][] | null {
+// when the two are more than MAX_WORD_EDITS apart. Changed whitespace is marked too, in comments
+// and strings as well, where difftastic's own output leaves it out: "a b" → "a  b" changed the value.
+function wordMarks(segs: Segment[], lines: string[][], pattern: RegExp): [number, number][][] | null {
 	const words = [0, 1].map((side) => {
 		const out: { text: string; seg: number; s: number; e: number }[] = [];
 		segs.forEach((g, i) => {
@@ -334,7 +335,7 @@ function wordMarks(segs: Segment[], lines: string[][], pattern: RegExp, spaces: 
 	const marks: [number, number][][] = segs.map(() => []);
 	words.forEach((list, side) => {
 		list.forEach((w, i) => {
-			if (kept[side][i] || w.text === "\n" || (!spaces && !w.text.trim())) return;
+			if (kept[side][i] || w.text === "\n") return;
 			const m = marks[w.seg];
 			const last = m[m.length - 1];
 			if (last && last[1] === w.s) last[1] = w.e;
