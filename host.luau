@@ -1860,7 +1860,7 @@ local function tick(s: State, run: number)
 	metric("tick", { ms = tern.now() - t0, files = added, total = s.total, mem = memKB(s) })
 	if not s.loading then
 		local _, _, _, hunks = counts(s)
-		metric("loaded", { ms = tern.now() - s.t0, files = #s.layouts, rows = s.total, pages = #s.pages, hunks = hunks, mem = memKB(s), peak = s.peak, args = if s.req then s.req.args else nil })
+		metric("loaded", { ms = tern.now() - s.t0, files = #s.layouts, rows = s.total, pages = #s.pages, hunks = hunks, mem = memKB(s), peak = s.peak, args = if s.req then s.req.args else nil, dir = s.dir })
 		render(s)
 		scheduleSeen(s)
 		scheduleBlame(s)
