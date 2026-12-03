@@ -83,6 +83,48 @@
 	.dv-s > .sf-code .sf-ln { height: var(--sf-lh); line-height: var(--sf-lh); }
 	.dv-s > .sf-code .sf-lt { white-space: pre; tab-size: 4; }
 
+	/* Wrapping (w, host.luau wrapped): a file's block stacks its rows, each a grid of its own with
+	   the block's columns, so a row is as tall as its longest wrapped line and every piece of it
+	   (gutters, both code cells, a side's blank pad) stretches to that height. Each code cell has
+	   its own syntax layer over its text, the same line at the same width, so both wrap alike.
+	   The selectors outrank .dv-fb and .dv-r alone: a window joined to another Mac also loads that
+	   Mac's copy of this sheet, and an older copy can come later in the cascade. */
+	.dv-fb.dv-wr { display: block; }
+	.dv-wr > .dv-wrow { display: grid; grid-template-columns: inherit; }
+	.dv-wrow > .dv-r { height: auto; min-height: var(--sf-lh); }
+	/* The border is the 1-column gap after the line numbers, kept clear of the row's tints. */
+	.dv-wrow > .dv-wc {
+		position: relative;
+		min-width: 0;
+		white-space: pre-wrap;
+		overflow-wrap: anywhere;
+		border-left: calc(var(--sf-cw) * 1) solid transparent;
+		background-clip: padding-box;
+	}
+	.dv-wc .dv-t { display: block; }
+	.dv-wc .dv-t, .dv-wc .dv-t span { color: transparent; }
+	.dv-wc > .sf-code {
+		position: absolute;
+		left: 0;
+		top: 0;
+		right: 0;
+		padding: 0;
+		border: 0;
+		border-radius: 0;
+		background: none;
+		box-shadow: none;
+		overflow: visible;
+		pointer-events: none;
+		font: inherit;
+	}
+	.dv-wc > .sf-code :is(.sf-code-body, .sf-code-lines, .sf-ln, .sf-lt) {
+		margin: 0;
+		padding: 0;
+		background: none;
+	}
+	.dv-wc > .sf-code .sf-ln { display: block; line-height: var(--sf-lh); }
+	.dv-wc > .sf-code .sf-lt { display: block; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
+
 	/* A fold's or hidden hunk's text stays at the code column's left edge while it scrolls. */
 	.dv-ft { position: sticky; left: 0; display: inline-block; }
 

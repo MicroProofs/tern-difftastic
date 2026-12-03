@@ -261,6 +261,8 @@ type State = {
 	hx: number,
 	-- Files lay out unified (V; v flips one file); new files take this.
 	unified: boolean,
+	-- Long lines wrap (w) instead of being clipped; remembered for new viewers.
+	wrap: boolean,
 	since: boolean,
 	marks: Marks?,
 	texts: TextCache,
@@ -888,7 +890,8 @@ local function pageOf(s: State): (number, number, number)
 end
 
 -- Scrolls the cursor's row into view (its page is the one drawn): a header or note is a child of
--- the grid, a file's other rows are pieces in its block's columns, found by the gutter column `a`.
+-- the grid, a file's other rows are pieces in its block's columns, found by the gutter column `a`,
+-- or wrapping, the row's own grid in its block (see wrapped).
 local function reveal(s: State)
 	if s.total == 0 then
 		return
@@ -896,7 +899,10 @@ local function reveal(s: State)
 	local li, r = locate(s.starts, s.cur)
 	local l = s.layouts[li]
 	local key = rowKey(l, r)
-	local path = if l.kind[r] == HEAD or l.kind[r] == NOTE then "main.g." .. key else string.format("main.g.b%d.a.%s", l.file.id, key)
+	local path = if l.kind[r] == HEAD or l.kind[r] == NOTE
+		then "main.g." .. key
+		elseif s.wrap then string.format("main.g.b%d.%s", l.file.id, key)
+		else string.format("main.g.b%d.a.%s", l.file.id, key)
 	s.cx:frame({ { "reveal", path, "nearest" } })
 end
 
@@ -1046,8 +1052,42 @@ local function holdsCur(list: { number }?, cur: number): boolean
 	return false
 end
 
+-- Wrapping (w): row `key`'s pieces (`nodes`, one per column of its file's block) become the cells
+-- of one grid of the row's own (viewer.css .dv-wrow), so the row is as tall as its longest wrapped
+-- line and every piece, the gutters and the other side included, stretches to that height. Each
+-- code cell gets its own syntax layer, the line of `lines` it shows, which wraps with the cell's
+-- text. Not wrapping, both pass through: the view stacks the pieces into columns.
+local function wrapped(s: State, l: Layout, key: string, nodes: { Node }, lines: { string }): ({ Node }, { string }?)
+	if not s.wrap then
+		return nodes, lines
+	end
+	local lang = string.match(l.file.path, "%.([%w_+-]+)$")
+	for i, n in nodes do
+		local p: { [string]: any } = n.p or {}
+		-- Keys unique among the row's cells; every cell's click still names the row.
+		p.key = "c" .. i
+		if i % 2 == 0 then
+			p.class = (p.class or "") .. " dv-wc"
+			local text = lines[i // 2]
+			if text ~= "" then
+				local layer = ui.code(text, lang)
+				local lp: { [string]: any } = layer.p or {}
+				lp.key = "syntax"
+				lp.wrap = true
+				layer.p = lp
+				local kids = n.c or {}
+				table.insert(kids, layer)
+				n.c = kids
+			end
+		end
+		n.p = p
+	end
+	return { { k = "el", p = { tag = "div", key = key, class = "dv-wrow" }, c = nodes } }, nil
+end
+
 -- Row `r`'s nodes: one for a whole row (header, note), else one piece per column of its file's
--- block, and the text each code column shows on the row (see view).
+-- block, and the text each code column shows on the row (see view); wrapping, one node for the
+-- row's own grid (see wrapped).
 local function rowNode(s: State, l: Layout, r: number, isCur: boolean): ({ Node }, { string }?)
 	local key = rowKey(l, r)
 	local f = l.file
@@ -1055,7 +1095,7 @@ local function rowNode(s: State, l: Layout, r: number, isCur: boolean): ({ Node 
 	local cls = if isCur then " dv-cur" else ""
 	-- `sig` names the parts of the state this row draws: the cached nodes are reused while
 	-- they hold, so a search, a mark or a cursor move redraws only the rows it touches.
-	local sig = cls .. (if l.unified then "u" else "s")
+	local sig = cls .. (if l.unified then "u" else "s") .. (if s.wrap then "w" else "")
 	local h = s.search.hits
 	if kind == PAIR then
 		local i = l.a[r]
@@ -1085,7 +1125,7 @@ local function rowNode(s: State, l: Layout, r: number, isCur: boolean): ({ Node 
 		local rowCls = " dv-p" .. cls
 		if not l.unified then
 			-- The gutter (mark, old line number), the old code, the new line number, the new code.
-			return remember(s, key, sig, {
+			return remember(s, key, sig, wrapped(s, l, key, {
 				ui.el("div", { key = key, class = "dv-r dv-ga" .. rowCls, attrs = { ["data-k"] = key }, actions = act }, {
 					span("dv-mk", mark),
 					span("dv-ln", if li > 0 then tostring(li) else ""),
@@ -1093,7 +1133,7 @@ local function rowNode(s: State, l: Layout, r: number, isCur: boolean): ({ Node 
 				codeCell(s, f, 1, li, bit32.band(c, 1) ~= 0, ri == 0, key, rowCls),
 				ui.el("div", { key = key, class = "dv-r dv-ln dv-ln2" .. rowCls, text = if ri > 0 then tostring(ri) else "", actions = act }),
 				codeCell(s, f, 2, ri, bit32.band(c, 2) ~= 0, li == 0, key, rowCls),
-			}, { if li > 0 then lineText(s, f, 1, li) else "", if ri > 0 then lineText(s, f, 2, ri) else "" })
+			}, { if li > 0 then lineText(s, f, 1, li) else "", if ri > 0 then lineText(s, f, 2, ri) else "" }))
 		end
 		-- Unified: the gutter (mark, both line numbers) and the code of the side the row shows
 		-- (Layout `b`); a changed pair's rows are tinted whole. An unchanged pair's one row
@@ -1101,14 +1141,14 @@ local function rowNode(s: State, l: Layout, r: number, isCur: boolean): ({ Node 
 		-- an old-side match is drawn.
 		local side = l.b[r]
 		local shown = if side == 1 or (side == 0 and old and (new == nil or holdsCur(old, s.search.cur))) then 1 else 2
-		return remember(s, key, sig, {
+		return remember(s, key, sig, wrapped(s, l, key, {
 			ui.el("div", { key = key, class = "dv-r dv-ga" .. rowCls, attrs = { ["data-k"] = key }, actions = act }, {
 				span("dv-mk", mark),
 				span("dv-ln", if side ~= 2 and li > 0 then tostring(li) else ""),
 				span("dv-ln dv-ln2", if side ~= 1 and ri > 0 then tostring(ri) else ""),
 			}),
 			if shown == 1 then codeCell(s, f, 1, li, side == 1, side == 1 and ri == 0, key, rowCls) else codeCell(s, f, 2, ri, side == 2, side == 2 and li == 0, key, rowCls),
-		}, { if shown == 1 then lineText(s, f, 1, li) else lineText(s, f, 2, ri) })
+		}, { if shown == 1 then lineText(s, f, 1, li) else lineText(s, f, 2, ri) }))
 	elseif kind == HEAD then
 		local unseen, seen, reviewed = hunkCounts(s, f)
 		local matches = hitsIn(s, f, 0, math.max(f.n, 1))
@@ -1187,7 +1227,7 @@ local function rowNode(s: State, l: Layout, r: number, isCur: boolean): ({ Node 
 			table.insert(nodes, ui.el("div", { key = key, class = band, actions = act }))
 			table.insert(nodes, ui.el("div", { key = key, class = band, actions = act }))
 		end
-		return remember(s, key, sig, nodes, if l.unified then { "" } else { "", "" })
+		return remember(s, key, sig, wrapped(s, l, key, nodes, if l.unified then { "" } else { "", "" }))
 	end
 	return { ui.el("div", rowProps(key, "dv-r dv-note" .. cls, f.note or "")) }, nil
 end
@@ -1253,7 +1293,9 @@ local function dockNode(s: State): Node
 	if #s.pages > 1 then
 		status ..= string.format(" · page %d/%d", (pageOf(s)), #s.pages)
 	end
-	if s.hx > 0 then
+	if s.wrap then
+		status ..= " · wrapping"
+	elseif s.hx > 0 then
 		status ..= string.format(" · from column %d (0 resets)", s.hx + 1)
 	end
 	local line2: string
@@ -1324,6 +1366,7 @@ local HELP = {
 	"0 $            sideways: back to the start, to the end of the cursor's line",
 	"               a trackpad swipe or shift-wheel scrolls the code column under the pointer",
 	"v V            unified or side by side: this file, every file (V is remembered)",
+	"w              wrap long lines, or clip them (remembered; h l 0 $ are off while wrapping)",
 	"Enter          open the file at this line",
 	"? q            help, close",
 }
@@ -2016,8 +2059,9 @@ local viewer: BlockDef<State> = {
 		if req == nil and args[1] then
 			req = readRequest(args[1])
 		end
-		-- `V`'s choice, kept for every viewer; a store that can't be read means side by side.
+		-- `V`'s and `w`'s choices, kept for every viewer; a store that can't be read means side by side, clipped.
 		local ok, unified = pcall(tern.kv.get, "unified")
+		local okWrap, wrap = pcall(tern.kv.get, "wrap")
 		local s: State = {
 			cx = cx,
 			pane = cx.pane,
@@ -2038,6 +2082,7 @@ local viewer: BlockDef<State> = {
 			cur = 1,
 			hx = 0,
 			unified = ok and unified == true,
+			wrap = okWrap and wrap == true,
 			since = false,
 			marks = nil,
 			texts = { entries = {}, cost = 0, clock = 0 },
@@ -2137,10 +2182,12 @@ local viewer: BlockDef<State> = {
 			-- numbers `b` and the new code `n`; unified the gutter and the code `u`. Each code column
 			-- is a sideways scroller: a swipe or shift-wheel scrolls that column alone. Over its pieces
 			-- lies Tern's own code node, a line per row, for syntax colors (viewer.css .dv-s > .sf-code);
-			-- the pieces draw tints, changed tokens and hits. Wire tables, not ui.el/ui.col: those
+			-- the pieces draw tints, changed tokens and hits. Wrapping, the block stacks the rows
+			-- instead, each a grid of its own (see wrapped). Wire tables, not ui.el/ui.col: those
 			-- walk every descendant, and the rows are cached nodes already built.
 			local cols: { { Node } } = {}
 			local code: { { string } } = {}
+			local rows: { Node } = {}
 			for g = first, last do
 				local l = s.layouts[li]
 				if r > #l.kind then
@@ -2155,6 +2202,12 @@ local viewer: BlockDef<State> = {
 				local nodes, lines = rowNode(s, l, r, g == s.cur)
 				if kind == HEAD or kind == NOTE then
 					table.insert(kids, nodes[1])
+				elseif s.wrap then
+					table.insert(rows, nodes[1])
+					if g == last or r == #l.kind then
+						table.insert(kids, { k = "el", p = { tag = "div", key = "b" .. l.file.id, class = if l.unified then "dv-fb dv-fu dv-wr" else "dv-fb dv-wr" }, c = rows })
+						rows = {}
+					end
 				else
 					for c, n in nodes do
 						cols[c] = cols[c] or {}
@@ -2189,8 +2242,9 @@ local viewer: BlockDef<State> = {
 				table.insert(kids, edgeNode(s, p, 1))
 			end
 			-- The keys' sideways shift (see key): a class per nonzero decimal digit, .dv-x<place>-<digit>.
+			-- None while wrapping: nothing runs past the code columns.
 			local shift = ""
-			local x, place = s.hx, 0
+			local x, place = if s.wrap then 0 else s.hx, 0
 			while x > 0 do
 				if x % 10 > 0 then
 					shift ..= string.format(" dv-x%d-%d", place, x % 10)
@@ -2387,6 +2441,8 @@ local viewer: BlockDef<State> = {
 					each.shown = {}
 				end
 				relayout(s)
+			elseif s.wrap and (ch == "h" or ch == "l" or ch == "H" or ch == "L" or ch == "0" or ch == "$" or name == "left" or name == "right") then
+				s.message = "wrapped lines don't scroll sideways (w: clip them)"
 			elseif (ch == "h" or ch == "l" or ch == "H" or ch == "L" or ch == "0" or ch == "$" or name == "left" or name == "right") and l then
 				-- Columns a code column shows, for H, L and $: the grid less the mark column, two line-number
 				-- columns and a 1-column gap per code column (viewer.css .dv-fb, .dv-s).
@@ -2455,6 +2511,12 @@ local viewer: BlockDef<State> = {
 				relayout(s)
 				reveal(s)
 				s.message = (if s.unified then "every file unified" else "every file side by side") .. " (v: this file)"
+			elseif ch == "w" then
+				-- The rows keep their places: only their drawing changes (rowNode's sig names the wrap).
+				s.wrap = not s.wrap
+				pcall(tern.kv.set, "wrap", s.wrap)
+				reveal(s)
+				s.message = if s.wrap then "long lines wrap (w: clip them)" else "long lines clipped; h l scroll sideways (w: wrap them)"
 			elseif name == "enter" and l and s.dir then
 				local f = l.file
 				local side = 2

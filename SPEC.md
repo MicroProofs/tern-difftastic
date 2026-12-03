@@ -46,6 +46,11 @@ blamed at the diff's new revision, an old-only row at its old revision (`jj file
   page's first and last rows link to the previous and next page. The dock says `page 2/5`.
 - Long lines are clipped. Each code column scrolls sideways on its own with a trackpad swipe or
   shift-wheel; the keys move every code column together. The dock says `from column 41`.
+- `w` wraps long lines instead, at spaces where it can, and new viewers remember it. A wrapped
+  row is as tall as its longer side, and the other side and the gutters stretch to match. A
+  wrapped line's syntax colors come from that line alone, so a line inside a block comment or a
+  multi-line string can color differently than clipped. The sideways keys do nothing while
+  wrapping, and the dock says `wrapping`.
 - `v` shows the file at the cursor unified (old line above new) or side by side; `V` does it for
   every file, and new viewers remember it.
 - Enter opens the file at the cursor's line: the working-copy file when it matches the diff's new
@@ -72,6 +77,7 @@ blamed at the diff's new revision, an old-only row at its old revision (`jj file
 | `0` `$` | sideways: to the start, to the end of the cursor's line |
 | swipe, shift-wheel | the code column under the pointer sideways |
 | `v` `V` | unified or side by side: this file, every file |
+| `w` | wrap long lines, or clip them |
 | Enter | open the file at this line |
 | click | put the cursor on the row; on a page's edge row, change page |
 | `?` `q` | help, close the pane |
