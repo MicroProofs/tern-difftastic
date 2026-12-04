@@ -30,7 +30,7 @@ local SEARCH_DELAY_MS = 150
 -- The blame of the cursor's line is fetched this long after the cursor stops on a file side
 -- not blamed yet: a held j/k fetches nothing.
 local BLAME_DELAY_MS = 150
--- File sides whose blame is kept before the cache is dropped.
+-- File sides whose blame is kept; past this each new one drops the oldest but the cursor's.
 local BLAME_CACHE = 64
 -- The request file is checked (and the heartbeat written) this often.
 local REQUEST_POLL_MS = 250
@@ -276,10 +276,10 @@ type State = {
 	cached: number,
 	-- The pending "seen" timer: any key or event cancels it.
 	seen: TimerHandle?,
-	-- Blame per file side (blameKey), how many are kept, the fetches in flight, and the timer
-	-- that starts the next one. A fetch of an older load is dropped by `run`.
+	-- Blame per file side (blameKey), their keys oldest first, the fetches in flight, and the
+	-- timer that starts the next one. A fetch of an older load is dropped by `run`.
 	blame: { [number]: Blame },
-	blamed: number,
+	blameOrder: { number },
 	blamePending: { [number]: boolean },
 	blameTimer: TimerHandle?,
 	lastRender: number,
@@ -1449,13 +1449,23 @@ local function scheduleBlame(s: State)
 			else
 				entry.error = string.match(r.stderr, "[^\n]+") or string.format("dft exited %d", r.status)
 			end
-			if s.blamed >= BLAME_CACHE then
-				s.blame, s.blamed = {}, 0
+			-- Full: drop the oldest file side, never the cursor's (its cache hit armed no fetch,
+			-- so it would show `blame: …` until the next key).
+			local cf, cside = cursorLine(s)
+			local keep = if cf then blameKey(cf, cside) else nil
+			local order = s.blameOrder
+			if #order >= BLAME_CACHE then
+				for i, k in order do
+					if k ~= keep then
+						s.blame[k] = nil
+						table.remove(order, i)
+						break
+					end
+				end
 			end
 			s.blame[key] = entry
-			s.blamed += 1
-			local cf, cside = cursorLine(s)
-			local shown = cf == f and cside == side
+			table.insert(order, key)
+			local shown = keep == key
 			metric("blame", { ms = tern.now() - t0, file = f.id, side = side, lines = #entry.lines, error = entry.error, shown = shown })
 			if shown then
 				render(s)
@@ -1974,7 +1984,7 @@ local function startLoad(s: State)
 	s.nextRec, s.loading, s.failed, s.messages, s.leftOut = 1, false, nil, nil, 0
 	s.cur, s.hx = 1, 0
 	s.marks = nil
-	s.blame, s.blamed, s.blamePending = {}, 0, {}
+	s.blame, s.blameOrder, s.blamePending = {}, {}, {}
 	if s.blameTimer then
 		s.blameTimer:cancel()
 		s.blameTimer = nil
@@ -2117,7 +2127,7 @@ local viewer: BlockDef<State> = {
 			cached = 0,
 			seen = nil,
 			blame = {},
-			blamed = 0,
+			blameOrder = {},
 			blamePending = {},
 			blameTimer = nil,
 			lastRender = 0,

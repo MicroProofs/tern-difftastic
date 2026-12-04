@@ -36,9 +36,10 @@ blamed at the diff's new revision, an old-only row at its old revision (`jj file
 
 Blame runs in the background, one `dft --blame` per file side, once the cursor rests (150 ms
 without a key) on a file side not blamed yet; until it arrives the dock says `blame: …`. Holding
-`j`/`k` fetches nothing. Each file side is fetched once per diff, so coming back to it shows its
-blame at once, and a blame that arrives after the cursor left its file side is kept for it, not
-shown.
+`j`/`k` fetches nothing. Up to 64 file sides' blame is kept, so coming back to one shows its blame
+at once; past 64, each new one drops the oldest other than the cursor's, which is fetched
+again when the cursor rests on it. A blame that arrives after the cursor left its file side is
+kept for it, not shown.
 
 ## Drawing
 
