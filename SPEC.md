@@ -34,6 +34,12 @@ change or commit id, author, date and first line of the description. A row with 
 blamed at the diff's new revision, an old-only row at its old revision (`jj file annotate` or
 `git blame`). Lines of the working tree or index say `not committed yet`.
 
+Blame runs in the background, one `dft --blame` per file side, once the cursor rests (150 ms
+without a key) on a file side not blamed yet; until it arrives the dock says `blame: …`. Holding
+`j`/`k` fetches nothing. Each file side is fetched once per diff, so coming back to it shows its
+blame at once, and a blame that arrives after the cursor left its file side is kept for it, not
+shown.
+
 ## Drawing
 
 - A changed line is tinted, and the tokens difftastic found changed on it are marked. A file

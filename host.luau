@@ -27,8 +27,11 @@ local RENDER_EVERY_MS = 150
 local SEEN_MS = 1000
 -- The search reruns this long after typing stops.
 local SEARCH_DELAY_MS = 150
--- The blame of the cursor's line is fetched this long after the cursor stops.
+-- The blame of the cursor's line is fetched this long after the cursor stops on a file side
+-- not blamed yet: a held j/k fetches nothing.
 local BLAME_DELAY_MS = 150
+-- File sides whose blame is kept before the cache is dropped.
+local BLAME_CACHE = 64
 -- The request file is checked (and the heartbeat written) this often.
 local REQUEST_POLL_MS = 250
 -- Texts kept split into lines (estimated bytes).
@@ -233,10 +236,9 @@ type SearchState = {
 
 type CacheEntry = { sig: string, nodes: { Node }, lines: { string }? }
 
--- `dft --blame` for one side of one file: file id, side (1 old, 2 new), then its `commits`
--- ([id, author, date, summary]) and per line the index (0-based) of the commit that last
--- changed it, or `error` (those two empty).
-type Blame = { f: number, side: number, commits: { { string } }, lines: { any }, error: string? }
+-- `dft --blame` for one side of one file: its `commits` ([id, author, date, summary]) and per
+-- line the index (0-based) of the commit that last changed it, or `error` (those two empty).
+type Blame = { commits: { { string } }, lines: { any }, error: string? }
 
 type State = {
 	cx: BlockCx,
@@ -274,13 +276,12 @@ type State = {
 	cached: number,
 	-- The pending "seen" timer: any key or event cancels it.
 	seen: TimerHandle?,
-	-- The one cached blame (the file side the cursor is on or was last on), the timer that
-	-- fetches the next one, and a counter that drops results of fetches since replaced.
-	blame: Blame?,
+	-- Blame per file side (blameKey), how many are kept, the fetches in flight, and the timer
+	-- that starts the next one. A fetch of an older load is dropped by `run`.
+	blame: { [number]: Blame },
+	blamed: number,
+	blamePending: { [number]: boolean },
 	blameTimer: TimerHandle?,
-	blameSeq: number,
-	-- Dock line 2 as last drawn when no prompt or message owned it: it stays while a blame loads.
-	line2: string?,
 	lastRender: number,
 	renderDue: boolean,
 	saveDue: boolean,
@@ -1278,6 +1279,11 @@ local function cursorLine(s: State): (File?, number, number)
 	return f, 1, oldLine
 end
 
+-- The blame cache's key for side `side` (1 old, 2 new) of file `f`.
+local function blameKey(f: File, side: number): number
+	return f.id * 2 + side
+end
+
 local function dockNode(s: State): Node
 	local unseen, seen, reviewed, total = counts(s)
 	local status = string.format("%s · hunks: %d unseen · %d seen • · %d reviewed ✓ of %d", plural(#s.layouts, "file", "files"), unseen, seen, reviewed, total)
@@ -1325,9 +1331,9 @@ local function dockNode(s: State): Node
 		line2 = "? keys · ]/[ hunks · }/{ files · / search · R/r reviewed · u unmarked only · Enter open"
 		local f, side, line = cursorLine(s)
 		if f and not s.loading then
-			local b = s.blame
-			if b == nil or b.f ~= f.id or b.side ~= side then
-				line2 = s.line2 or line2
+			local b = s.blame[blameKey(f, side)]
+			if b == nil then
+				line2 = "blame: …"
 			elseif b.error then
 				line2 = "blame: " .. b.error
 			else
@@ -1342,7 +1348,6 @@ local function dockNode(s: State): Node
 				end
 			end
 		end
-		s.line2 = line2
 	end
 	return ui.col({
 		ui.el("div", { key = "status", class = "dv-dl", text = status }),
@@ -1403,31 +1408,39 @@ local function scheduleSeen(s: State)
 	end)
 end
 
--- Arms the timer that fetches the blame of the file side the cursor is on. Only one result is
--- kept, so moving inside a file side fetches nothing. Never while loading: dft writes the
--- revisions it blames only when the diff is done.
+-- Arms the timer that fetches the blame of the file side the cursor is on, unless it is cached or
+-- on its way: keys only look the cache up. Never while loading: dft writes the revisions it
+-- blames only when the diff is done. A result is kept for its file side wherever the cursor has
+-- gone, and drawn only when the cursor still shows that side.
 local function scheduleBlame(s: State)
 	if s.blameTimer then
 		s.blameTimer:cancel()
+		s.blameTimer = nil
+	end
+	local f0, side0 = cursorLine(s)
+	if f0 == nil or s.blame[blameKey(f0, side0)] or s.blamePending[blameKey(f0, side0)] then
+		return
 	end
 	s.blameTimer = tern.timer(BLAME_DELAY_MS, function()
+		s.blameTimer = nil
 		local f, side = cursorLine(s)
 		local dir, root = s.dir, s.root
 		if s.dead or s.loading or s.failed or f == nil or dir == nil or root == nil then
 			return
 		end
-		local b = s.blame
-		if b and b.f == f.id and b.side == side then
+		local key = blameKey(f, side)
+		if s.blame[key] or s.blamePending[key] then
 			return
 		end
-		s.blameSeq += 1
-		local seq = s.blameSeq
+		s.blamePending[key] = true
+		local run, t0 = s.run, tern.now()
 		local argv = { BUN, DFT, "--blame", dir, if side == 1 then "old" else "new", if side == 1 then (f.oldPath or f.path) else f.path }
 		tern.process.run(argv, { cwd = root, env = { PATH = PATH }, timeout_ms = 20000 }, function(r: ProcessResult)
-			if s.dead or s.blameSeq ~= seq then
+			if s.dead or s.run ~= run then
 				return
 			end
-			local entry: Blame = { f = f.id, side = side, commits = {}, lines = {}, error = nil }
+			s.blamePending[key] = nil
+			local entry: Blame = { commits = {}, lines = {}, error = nil }
 			local ok, data = pcall(tern.json.decode, r.stdout)
 			if ok and type(data) == "table" and r.status == 0 and type(data.commits) == "table" and type(data.lines) == "table" then
 				entry.commits, entry.lines = data.commits, data.lines
@@ -1436,8 +1449,17 @@ local function scheduleBlame(s: State)
 			else
 				entry.error = string.match(r.stderr, "[^\n]+") or string.format("dft exited %d", r.status)
 			end
-			s.blame = entry
-			render(s)
+			if s.blamed >= BLAME_CACHE then
+				s.blame, s.blamed = {}, 0
+			end
+			s.blame[key] = entry
+			s.blamed += 1
+			local cf, cside = cursorLine(s)
+			local shown = cf == f and cside == side
+			metric("blame", { ms = tern.now() - t0, file = f.id, side = side, lines = #entry.lines, error = entry.error, shown = shown })
+			if shown then
+				render(s)
+			end
 		end)
 	end)
 end
@@ -1952,9 +1974,10 @@ local function startLoad(s: State)
 	s.nextRec, s.loading, s.failed, s.messages, s.leftOut = 1, false, nil, nil, 0
 	s.cur, s.hx = 1, 0
 	s.marks = nil
-	s.blame, s.blameSeq, s.line2 = nil, s.blameSeq + 1, nil
+	s.blame, s.blamed, s.blamePending = {}, 0, {}
 	if s.blameTimer then
 		s.blameTimer:cancel()
+		s.blameTimer = nil
 	end
 	s.texts.entries, s.texts.cost = {}, 0
 	s.pairIndex = {}
@@ -2093,10 +2116,10 @@ local viewer: BlockDef<State> = {
 			cache = {},
 			cached = 0,
 			seen = nil,
-			blame = nil,
+			blame = {},
+			blamed = 0,
+			blamePending = {},
 			blameTimer = nil,
-			blameSeq = 0,
-			line2 = nil,
 			lastRender = 0,
 			renderDue = false,
 			saveDue = false,
