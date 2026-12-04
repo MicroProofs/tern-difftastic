@@ -15,7 +15,10 @@ a.ts lines 3-5, changes every 40th line of a.ts and one line each of c.ts and d.
 - stale: a blame that lands after the cursor moved to another file is kept, not drawn: the dock
   never shows c.ts's author on d.ts.
 
-Usage: blame.py [--viewer DIR] [--keys N]   (DIR: the plugin checkout to load; default this one)
+Usage: blame.py [--viewer DIR] [--keys N] [--tmp PARENT] [--keep]
+  DIR: the plugin checkout to load (default this one). Everything the run writes (the fixture
+  repository, the headless sessions, the patched plugin copy) goes in a new temporary directory
+  under PARENT (default the system's), removed at the end unless --keep.
 """
 
 import argparse
@@ -25,6 +28,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -33,7 +37,8 @@ sys.path.insert(0, str(HERE))
 import tern_headless  # noqa: E402
 from tern_headless import Tern, quote  # noqa: E402
 
-FIX = Path("/tmp/dft-blame-fixture")
+# The generated repository; set per run, inside that run's temporary directory.
+FIX = Path()
 # A fast macOS key repeat (InitialKeyRepeat 15, KeyRepeat 2: units of 15 ms).
 FIRST_REPEAT_MS, REPEAT_MS = 225, 30
 
@@ -48,8 +53,6 @@ def who(name: str, date: str) -> dict:
 
 
 def build_fixture() -> None:
-    if FIX.exists():
-        shutil.rmtree(FIX)
     FIX.mkdir()
     git("init", "-q", "-b", "main")
     files = {"a.ts": ("Ada", "2020-01-01", 3000), "c.ts": ("Cy", "2021-03-03", 20000), "d.ts": ("Dee", "2021-04-04", 200)}
@@ -262,13 +265,12 @@ def cache_and_stale(v: Viewer, fails: list) -> None:
         fails.append({"check": "cache_refetch", "fetched": refetched})
 
 
-def evict(viewer: Path, base: Path, fails: list) -> None:
+def evict(viewer: Path, work: Path, fails: list) -> None:
     """A full cache drops a file side, never the cursor's: with room for 2 (a copy of the plugin with
     BLAME_CACHE = 2), a.ts and d.ts are cached, c.ts's fetch starts, the cursor goes back to a.ts
     (a cache hit: no fetch armed), then c.ts's blame lands. a.ts must still show its blame on the
     next redraw, with no fetch."""
-    copy = Path("/tmp/dft-blame-evict-viewer")
-    shutil.rmtree(copy, ignore_errors=True)
+    copy = work / "evict-viewer"
     shutil.copytree(viewer, copy, ignore=shutil.ignore_patterns(".jj", ".git", "test", "__pycache__"))
     host = copy / "host.luau"
     src = host.read_text()
@@ -277,8 +279,7 @@ def evict(viewer: Path, base: Path, fails: list) -> None:
         return
     host.write_text(src.replace("local BLAME_CACHE = 64\n", "local BLAME_CACHE = 2\n"))
     tern_headless.VIEWER = copy
-    shutil.rmtree(base, ignore_errors=True)
-    t = Tern(base)
+    t = Tern(work / "tern-evict")
     t.start()
     try:
         v = Viewer(t)
@@ -324,28 +325,34 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--viewer", default=str(HERE.parent))
     ap.add_argument("--keys", type=int, default=150)
-    ap.add_argument("--base", default="/tmp/dft-blame-test")
+    ap.add_argument("--tmp", default=tempfile.gettempdir(), help="parent of the run's new temporary directory")
+    ap.add_argument("--keep", action="store_true", help="keep the temporary directory (its path is printed)")
     ap.add_argument("--hold-only", action="store_true", help="only time the hold (runs on builds without the blame metric)")
     a = ap.parse_args()
-    tern_headless.VIEWER = Path(a.viewer).resolve()
-    build_fixture()
-    base = Path(a.base)
-    shutil.rmtree(base, ignore_errors=True)
-    t = Tern(base)
-    t.start()
-    fails: list = []
-    try:
-        t.ok("perf on")
-        v = Viewer(t)
-        v.open()
-        report = {"viewer": str(tern_headless.VIEWER), "hold": hold(v, a.keys, [] if a.hold_only else fails)}
+    viewer = Path(a.viewer).resolve()
+    tern_headless.VIEWER = viewer
+    global FIX
+    with tempfile.TemporaryDirectory(prefix="dft-blame-", dir=a.tmp, delete=not a.keep) as tmp:
+        work = Path(tmp)
+        FIX = work / "repo"
+        build_fixture()
+        t = Tern(work / "tern")
+        t.start()
+        fails: list = []
+        try:
+            t.ok("perf on")
+            v = Viewer(t)
+            v.open()
+            report = {"viewer": str(viewer), "hold": hold(v, a.keys, [] if a.hold_only else fails)}
+            if not a.hold_only:
+                right_line(v, fails)
+                cache_and_stale(v, fails)
+        finally:
+            t.stop()
         if not a.hold_only:
-            right_line(v, fails)
-            cache_and_stale(v, fails)
-    finally:
-        t.stop()
-    if not a.hold_only:
-        evict(Path(a.viewer).resolve(), Path(str(base) + "-evict"), fails)
+            evict(viewer, work, fails)
+        if a.keep:
+            report["kept"] = str(work)
     report["fails"] = fails
     print(json.dumps(report, indent=1))
     return 1 if fails else 0
