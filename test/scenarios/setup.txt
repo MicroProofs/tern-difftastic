@@ -1,0 +1,7 @@
+# Session setup for test/replay.py, sent with `tern ctl --control EP --file` (paced by the replies).
+# The viewer is in the fixture tree tern_headless.py links (STENCIL_FIXTURE_ROOT).
+ready
+resize 1280 800
+plugins fixtures
+confirm-close never
+perf on

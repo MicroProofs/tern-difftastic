@@ -1,7 +1,13 @@
 # Written by `tern plugin types .` for luau-lsp; regenerate per Tern version.
 tern.d.luau
 __pycache__/
-# Local test harness: built around private repositories, kept out of the published repo.
+# Local test harness: built around private repositories, kept out of the published repo. Published:
+# the tests that need none, and the headless-Tern harness test/blame.py runs on.
 test/*
 !test/luau_check.py
 !test/words.test.ts
+!test/blame.py
+!test/tern_headless.py
+!test/scenarios/
+test/scenarios/*
+!test/scenarios/setup.txt
